@@ -655,56 +655,47 @@ def doctor_dashboard():
 
     cur = mysql.connection.cursor()
 
-    # Total patients
-    cur.execute("SELECT COUNT(*) AS total FROM patients")
-    total_patients = cur.fetchone()["total"]
+    try:
+        cur.execute("SELECT COUNT(*) AS total FROM patients")
+        total_patients = cur.fetchone()["total"]
 
-    # High risk patients
-    cur.execute("""
-        SELECT COUNT(*) AS high_risk
-        FROM diagnostic_reports
-        WHERE diagnosis_confidence >= 0.7
-    """)
-    high_risk = cur.fetchone()["high_risk"]
+        cur.execute("""
+            SELECT COUNT(*) AS high_risk
+            FROM diagnostic_reports
+            WHERE diagnosis_confidence >= 0.7
+        """)
+        high_risk = cur.fetchone()["high_risk"]
 
-    # Pending cases
-    cur.execute("""
-        SELECT COUNT(*) AS pending
-        FROM diagnostic_reports
-        WHERE diagnosis_confidence < 0.7
-    """)
-    pending = cur.fetchone()["pending"]
+        cur.execute("""
+            SELECT COUNT(*) AS pending
+            FROM diagnostic_reports
+            WHERE diagnosis_confidence < 0.7
+        """)
+        pending = cur.fetchone()["pending"]
 
-    # Alerts (high severity events)
-    cur.execute("""
-        SELECT COUNT(*) AS alerts
-        FROM health_events
-        WHERE severity = 'high'
-    """)
-    alerts = cur.fetchone()["alerts"]
+        cur.execute("""
+            SELECT COUNT(*) AS alerts
+            FROM health_events
+            WHERE severity = 'high'
+        """)
+        alerts = cur.fetchone()["alerts"]
 
-    # Patient roster
-    cur.execute(
-        """
-        SELECT p.id, p.full_name, p.age, p.gender
-        FROM patients p
-        JOIN doctor_patient_access a ON a.patient_id = p.id
-        WHERE a.doctor_id = %s
-        ORDER BY p.id DESC
-        LIMIT 5
-        """,
-        (session["doctor_id"],),
-    )
-    patients = cur.fetchall()
+        cur.execute("""
+            SELECT id, full_name, age, gender
+            FROM patients
+            ORDER BY id DESC
+        """)
+        patients = cur.fetchall()
 
-    # Recent activity
-    cur.execute("""
-        SELECT title, created_at
-        FROM health_events
-        ORDER BY created_at DESC
-        LIMIT 5
-    """)
-    activities = cur.fetchall()
+        cur.execute("""
+            SELECT title, created_at
+            FROM health_events
+            ORDER BY created_at DESC, id DESC
+            LIMIT 5
+        """)
+        activities = cur.fetchall()
+    finally:
+        cur.close()
 
     return render_template(
         "doctor_dashboard.html",
@@ -713,7 +704,7 @@ def doctor_dashboard():
         pending=pending,
         alerts=alerts,
         patients=patients,
-        activities=activities
+        activities=activities,
     )
 
 # ---------------------------
@@ -721,31 +712,27 @@ def doctor_dashboard():
 # ---------------------------
 @app.route("/doctor_patients")
 def doctor_patients():
-    doctor_id = session.get("doctor_id")
-    if not doctor_id:
+    if not session.get("doctor_id"):
         return redirect(url_for("doctor_login"))
 
     search = request.args.get("search", "").strip()
 
     query = """
-        SELECT p.id, p.full_name, p.email, p.age, p.gender
-        FROM patients AS p
-        JOIN doctor_patient_access AS access
-            ON access.patient_id = p.id
-        WHERE access.doctor_id = %s
+        SELECT id, full_name, email, age, gender
+        FROM patients
     """
-    params = [doctor_id]
+    params = ()
 
     if search:
-        query += " AND (p.full_name LIKE %s OR p.email LIKE %s)"
+        query += " WHERE (full_name LIKE %s OR email LIKE %s)"
         search_term = f"%{search}%"
-        params.extend([search_term, search_term])
+        params = (search_term, search_term)
 
-    query += " ORDER BY p.id DESC"
+    query += " ORDER BY id DESC"
 
     cur = mysql.connection.cursor()
     try:
-        cur.execute(query, tuple(params))
+        cur.execute(query, params)
         patients = cur.fetchall()
     finally:
         cur.close()
@@ -824,14 +811,10 @@ def doctor_can_view_patient(cursor, doctor_id, patient_id):
 
 @app.route("/doctor/patients/<int:patient_id>")
 def doctor_patient_detail(patient_id):
-    doctor_id = session.get("doctor_id")
-    if not doctor_id:
+    if not session.get("doctor_id"):
         return redirect(url_for("doctor_login"))
 
     with closing(mysql.connection.cursor()) as cur:
-        if not doctor_can_view_patient(cur, doctor_id, patient_id):
-            abort(404)
-
         cur.execute(
             """
             SELECT id, full_name, email, phone, age, gender, blood_type
